@@ -302,7 +302,7 @@ function symPath(s) {
   for (const t of tk) {
     if (/[MLCQZ]/.test(t)) { out += t; continue; }
     nums.push(+t);
-    if (nums.length === 2) { out += `${f2(s.x + nums[0] * s.w / 100)} ${f2(s.y + nums[1] * s.h / 100)} `; nums = []; }
+    if (nums.length === 2) { if (s.fx) nums[0] = -nums[0]; out += `${f2(s.x + nums[0] * s.w / 100)} ${f2(s.y + nums[1] * s.h / 100)} `; nums = []; }
   }
   return out.trim();
 }
@@ -546,8 +546,8 @@ function doOutline(s, F) {
   commit(true); toast('윤곽선으로 바꿨어요. 점을 끌어서 모양을 바꿀 수 있어요.');
 }
 
-const TYPES = ['rect','ellipse','ngon','star','plus','arc','line','poly','path','sym','text','vec'];
-const LABEL = {rect:'네모',ellipse:'원',ngon:'다각형',star:'별',plus:'플러스',arc:'호',line:'직선',poly:'꺾은선',path:'붓',sym:'문양',text:'글자',vec:'윤곽선'};
+const TYPES = ['rect','ellipse','ngon','star','plus','arc','line','poly','path','sym','text','vec','group'];
+const LABEL = {rect:'네모',ellipse:'원',ngon:'다각형',star:'별',plus:'플러스',arc:'호',line:'직선',poly:'꺾은선',path:'붓',sym:'문양',text:'글자',vec:'윤곽선',group:'합친 레이어'};
 const BOX = new Set(['rect','ellipse','ngon','star','plus','arc','sym','text']);
 const BASIC = [['rect', '네모', '<rect x="4" y="4" width="16" height="16"/>'], ['rrect', '둥근 네모', '<rect x="4" y="4" width="16" height="16" rx="5"/>'],
   ['ellipse', '원', '<circle cx="12" cy="12" r="8"/>'], ['ngon', '다각형', '<path d="M12 3l8 5v8l-8 5-8-5V8z"/>'], ['star', '별', '<path d="M12 3l2.6 5.6 6 .6-4.5 4 1.3 6L12 16l-5.4 3.2 1.3-6-4.5-4 6-.6z"/>'],
@@ -558,7 +558,8 @@ let shapes = [], sel = null, sels = [], nextId = 1;
 let variants = {main: [], small: null}, curVar = 'main';
 const mainList = () => curVar === 'main' ? shapes : variants.main;
 const smallList = () => curVar === 'small' ? shapes : variants.small;
-const allShapes = () => (mainList() || []).concat(smallList() || []);
+const flat = list => (list || []).flatMap(s => s.type === 'group' ? [s].concat(flat(s.children)) : [s]);
+const allShapes = () => flat(mainList()).concat(flat(smallList()));
 let grid = 8, snapOn = true, showGrid = true, showCenter = true, showSafe = false;
 let tool = null; // null=선택 / {type:'line'|'poly'|'brush'|'eraser'|'pick'}
 let brushSize = 24, brushColor = '#ffffff', eraserScope = 'one', brushTaper = 'none';
@@ -571,7 +572,7 @@ let view = {x: 0, y: 0, w: S}, spaceDown = false, pan = null, vecAct = null;
 // ---------- 도형 기본값 ----------
 function base(type, o = {}) {
   return Object.assign({id: nextId++, type, name: '', x: C, y: C, w: 200, h: 200, r: 0, rot: 0,
-    text: '', font: 'Noto Sans KR', weight: 700, fs: 120, ls: 0, nw: 1, nh: 1, contours: null, round: 0,
+    text: '', font: 'Noto Sans KR', weight: 700, fs: 120, ls: 0, nw: 1, nh: 1, contours: null, round: 0, children: null, fx: false,
     sides: 6, n: 5, inner: .45, a0: -60, a1: 240, closed: false, pts: null, ctrl: null, strokes: null, sym: 'heart',
     fill: '#ffffff', fillOn: true, stroke: '#ffffff', strokeOn: false, sw: 20, cap: 'round',
     op: 100, erase: false, scope: 'keepBg', taper: 'none', taperLen: 30, clip: false,
@@ -690,13 +691,22 @@ function taperShape(pts, sw, mode, lenPct, cap) {
 // ---------- 그라데이션 ----------
 let gradDefs = '';
 const vecPts = s => s.contours.flatMap(c => c.flatMap(nd => [[nd.x, nd.y]].concat(nd.i ? [nd.i] : [], nd.o ? [nd.o] : [])));
-const ptsOf = s => s.type === 'vec' ? vecPts(s) : s.type === 'path' ? s.strokes.flat() : (s.ctrl ? s.pts.concat(s.ctrl.filter(Boolean)) : s.pts);
-function mapPts(s, fn) {
+const groupPts = s => { const [x0, y0, x1, y1] = unionBox(s.children); return [[x0, y0], [x1, y1]]; };
+const ptsOf = s => s.type === 'group' ? groupPts(s) : s.type === 'vec' ? vecPts(s) : s.type === 'path' ? s.strokes.flat() : (s.ctrl ? s.pts.concat(s.ctrl.filter(Boolean)) : s.pts);
+function mapPts(s, fn, sc) {
+  if (s.type === 'group') {
+    for (const c of s.children) {
+      if (BOX.has(c.type)) { const [x, y] = fn([c.x, c.y]); c.x = f2(x); c.y = f2(y); if (sc) { c.w = Math.max(1, f2(c.w * sc.kx)); c.h = Math.max(1, f2(c.h * sc.ky)); c.rot = f2(c.rot + sc.drot); } }
+      else mapPts(c, fn, sc);
+    }
+    return;
+  }
   if (s.type === 'path') s.strokes = s.strokes.map(st => st.map(fn));
   else if (s.type === 'vec') s.contours = s.contours.map(c => c.map(nd => { const [x, y] = fn([nd.x, nd.y]), r = {x, y}; if (nd.i) r.i = fn(nd.i); if (nd.o) r.o = fn(nd.o); return r; }));
   else if (s.pts) { s.pts = s.pts.map(fn); if (s.ctrl) s.ctrl = s.ctrl.map(c => c ? fn(c) : null); }
 }
 function shapeBox(s) {
+  if (s.type === 'group') { const [x0, y0, x1, y1] = unionBox(s.children); return [x0, y0, x1 - x0, y1 - y0]; }
   if (BOX.has(s.type)) { const pd = s.strokeOn && s.type !== 'text' ? s.sw / 2 : 0; return [s.x - s.w / 2 - pd, s.y - s.h / 2 - pd, s.w + 2 * pd, s.h + 2 * pd]; }
   const P = ptsOf(s), pad = s.sw / 2, xs = P.map(p => p[0]), ys = P.map(p => p[1]);
   const x0 = Math.min(...xs) - pad, y0 = Math.min(...ys) - pad;
@@ -727,6 +737,11 @@ function taperMarkup(s, mode) {
   return `<g${a}>${inner}</g>`;
 }
 function shapeMarkup(s, mode) {
+  if (s.type === 'group') {
+    if (mode === 'mask') return s.children.filter(c => !c.erase && !c.hidden).map(c => shapeMarkup(c, 'mask')).join('');
+    const inner = artMarkup(mode === 'edit' ? 'export' : mode, s.children, 1);
+    return `<g${s.op < 100 ? ` opacity="${s.op / 100}"` : ''}${mode === 'edit' ? ` data-id="${s.id}"` : ''}>${inner}</g>`;
+  }
   if (s.taper !== 'none' && TAPERABLE.has(s.type)) return taperMarkup(s, mode);
   const fc = paint(s, 'fill', mode), sc = paint(s, 'stroke', mode);
   const noFill = s.type === 'plus' || s.type === 'arc' || s.type === 'line' || s.type === 'path' || (s.type === 'poly' && !s.closed);
@@ -745,7 +760,7 @@ function shapeMarkup(s, mode) {
     case 'arc': return `<path d="${arcD(s)}"${a}/>`;
     case 'sym': return `<path d="${symPath(s)}"${a}/>`;
     case 'text': {
-      let ta = (mode !== 'mask' && s.op < 100 ? ` opacity="${s.op / 100}"` : '') + (mode === 'edit' ? ` data-id="${s.id}"` : '') + (s.rot ? ` transform="rotate(${s.rot} ${s.x} ${s.y})"` : '');
+      let ta = (mode !== 'mask' && s.op < 100 ? ` opacity="${s.op / 100}"` : '') + (mode === 'edit' ? ` data-id="${s.id}"` : '') + (s.rot || s.fx ? ` transform="${s.rot ? `rotate(${s.rot} ${s.x} ${s.y})` : ''}${s.fx ? ` translate(${f2(2 * s.x)} 0) scale(-1 1)` : ''}"` : '');
       return `<image href="${textImage(s, mode)}" x="${f2(L)}" y="${f2(T)}" width="${s.w}" height="${s.h}" preserveAspectRatio="none"${ta}/>`;
     }
     case 'line': case 'poly':
@@ -827,31 +842,33 @@ function rimMarkup(s, mode, uid) {
   return {defs, m};
 }
 // 지우개·클리핑까지 합쳐서 그림 전체를 만듦
-function artMarkup(mode, list = shapes) {
-  gradDefs = '';
-  let items = [], defs = '', mi = 0, baseAt = -1;
+let maskSeq = 0;
+function artMarkup(mode, list = shapes, depth = 0) {
+  if (!depth) gradDefs = '';
+  let items = [], defs = '', baseAt = -1;
+  const mi = { valueOf: () => maskSeq++ };
   for (const s of list) {
     if (s.hidden) continue;
     if (!s.erase) {
       const m = shapeMarkup(s, mode);
       if (s.clip && baseAt >= 0) {
-        const id = 'c' + mode[0] + (mi++);
+        const id = 'c' + mode[0] + (+mi);
         defs += `<mask id="${id}" mask-type="alpha" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="-512" y="-512" width="1536" height="1536">${items[baseAt].replace(/ data-id="\d+"/g, '')}</mask>`;
         items.push(`<g mask="url(#${id})">${m}</g>`);
       } else { items.push(m); baseAt = items.length - 1; }
       continue;
     }
     if (!items.length) continue;
-    const id = 'm' + mode[0] + (mi++);
+    const id = 'm' + mode[0] + (+mi);
     defs += `<mask id="${id}" maskUnits="userSpaceOnUse" x="-512" y="-512" width="1536" height="1536"><rect x="-512" y="-512" width="1536" height="1536" fill="#fff"/>${shapeMarkup(s, 'mask')}</mask>`;
     const wrap = list => `<g mask="url(#${id})">${list.join('')}</g>`;
     if (s.scope === 'one') items[items.length - 1] = wrap([items[items.length - 1]]);
     else if (s.scope === 'keepBg' && items.length > 1) { items = [items[0], wrap(items.slice(1))]; baseAt = 1; }
     else if (s.scope === 'keepBg') { /* 바탕 하나뿐이면 지울 게 없음 */ }
     else { items = [wrap(items)]; baseAt = 0; }
-    if (s.rim) { const r = rimMarkup(s, mode, 'r' + mode[0] + (mi++)); defs += r.defs; if (r.m) items.push(r.m); }
+    if (s.rim) { const r = rimMarkup(s, mode, 'r' + mode[0] + (+mi)); defs += r.defs; if (r.m) items.push(r.m); }
   }
-  return `<defs>${gradDefs}${defs}</defs>${items.join('')}`;
+  return depth ? `<defs>${defs}</defs>${items.join('')}` : `<defs>${gradDefs}${defs}</defs>${items.join('')}`;
 }
 const listFor = size => (size <= 32 && smallList() && $('#useSmall').checked) ? smallList() : mainList();
 const exportSVG = size => `<svg xmlns="${NS}" viewBox="0 0 ${S} ${S}" width="${size}" height="${size}">${artMarkup('export', listFor(size))}</svg>`;
@@ -892,7 +909,7 @@ function renderGuides() {
   if (showCenter) g += `<path d="M${C} 0V${S}M0 ${C}H${S}" stroke="var(--mid)" stroke-width="${1.4 * u}"/>`;
   gGuide.innerHTML = g;
 }
-function bboxPts(s) { const P = s.type === 'vec' ? s.contours.flatMap(c => c.map(nd => [nd.x, nd.y])) : s.type === 'path' ? s.strokes.flat() : s.pts, xs = P.map(p => p[0]), ys = P.map(p => p[1]); return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; }
+function bboxPts(s) { if (s.type === 'group') return unionBox(s.children); const P = s.type === 'vec' ? s.contours.flatMap(c => c.map(nd => [nd.x, nd.y])) : s.type === 'path' ? s.strokes.flat() : s.pts, xs = P.map(p => p[0]), ys = P.map(p => p[1]); return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]; }
 function rotP(x, y, s) { const a = s.rot * Math.PI / 180, dx = x - s.x, dy = y - s.y; return [s.x + dx * Math.cos(a) - dy * Math.sin(a), s.y + dx * Math.sin(a) + dy * Math.cos(a)]; }
 const isBrush = () => tool && (tool.type === 'brush' || tool.type === 'eraser');
 function renderSel() {
@@ -962,7 +979,7 @@ function renderLayers() {
   el.innerHTML = shapes.slice().reverse().map(s => `<div class="ly${isSel(s.id) ? ' on' : ''}" draggable="true" data-row="${s.id}">
     ${thumb(s)}
     <button class="nm" data-pick="${s.id}">${s.clip && !s.erase ? '↳ ' : ''}${esc(autoName(s))}</button>
-    ${s.erase ? '<span class="tag">지우개</span>' : s.clip ? '<span class="tag clip">클리핑</span>' : '<span></span>'}
+    ${s.erase ? '<span class="tag">지우개</span>' : s.clip ? '<span class="tag clip">클리핑</span>' : s.type === 'group' ? `<span class="tag clip" style="background:var(--panel2);color:var(--ink);border:1px solid var(--line)">합침 ${s.children.length}</span>` : '<span></span>'}
     <button class="eye" data-eye="${s.id}" aria-label="보이기 전환">${s.hidden ? '숨김' : '보임'}</button></div>`).join('');
 }
 function cur() { return shapes.find(s => s.id === sel) || null; }
@@ -1012,11 +1029,27 @@ function renderProps() {
        <button data-al="l">왼쪽 맞춤</button><button data-al="cx">가로 가운데</button><button data-al="r">오른쪽 맞춤</button>
        <button data-al="t">위 맞춤</button><button data-al="cy">세로 가운데</button><button data-al="b">아래 맞춤</button>
        <button data-al="dx">가로 간격 같게</button><button data-al="dy">세로 간격 같게</button><button data-al="dup">전부 복제</button>
+       <button data-al="merge" class="pri" style="grid-column:1/-1">고른 레이어 합치기</button>
        <button data-al="del" class="danger" style="grid-column:1/-1">전부 삭제</button></div>
       <div class="note"><p>Shift+클릭으로 더 고르거나 빼요.</p><p>팔레트 색을 누르면 고른 것 전부에 들어가요.</p></div>`;
     return;
   }
   if (!s) { box.innerHTML = '<div class="empty">캔버스나 레이어에서 도형을 골라 주세요.</div>'; return; }
+  if (s.type === 'group') {
+    box.innerHTML = `<label class="f"><span>이름</span><input type="text" data-k="name" maxlength="40" value="${esc(s.name)}" placeholder="${esc(autoName(s))}"></label>
+      <p style="margin:4px 0">레이어 <b>${s.children.length}개</b>를 합친 레이어예요.</p>
+      <label class="f"><span>투명도(%)</span><input type="number" data-k="op" min="0" max="100" value="${s.op}"></label>
+      ${s.erase ? '' : `<label class="f"><span>클리핑</span><span><input type="checkbox" data-k="clip" ${s.clip ? 'checked' : ''}> 바로 아래 기본 레이어 안에서만 보이기</span></label>`}
+      <label class="f"><span>투명화</span><span><input type="checkbox" data-k="erase" ${s.erase ? 'checked' : ''}> 이 모양 부분을 투명하게 뚫기</span></label>
+      <div class="grid3" style="margin-top:8px">
+       <button data-act="ungroup" class="pri" style="grid-column:1/-1">합친 것 풀기</button>
+       <button data-act="center">정가운데로</button><button data-act="cx">가로 가운데</button><button data-act="cy">세로 가운데</button>
+       <button data-act="dup">복제</button><button data-act="flip">좌우 뒤집기</button><button data-act="del" class="danger">삭제</button>
+       <button data-act="top">맨 앞으로</button><button data-act="up">앞으로</button><button data-act="down">뒤로</button>
+       <button data-act="mergeDown" style="grid-column:1/-1">아래 레이어와 합치기</button></div>
+      <div class="note"><p>합친 레이어는 하나처럼 움직이고, 자유 변형(T)도 같이 돼요.</p><p>안에 있던 지우개·클리핑은 합친 레이어 안에서만 적용돼요.</p><p>"합친 것 풀기"를 누르면 원래 레이어들로 돌아가요.</p></div>`;
+    return;
+  }
   const strokeOnly = ['plus', 'arc', 'line', 'path'].includes(s.type) || (s.type === 'poly' && !s.closed);
   let h = `<label class="f"><span>이름</span><input type="text" data-k="name" maxlength="40" value="${esc(s.name)}" placeholder="${esc(autoName(s))}"></label>`;
   if (s.type === 'text') {
@@ -1056,7 +1089,8 @@ function renderProps() {
     <button data-act="center">정가운데로</button><button data-act="cx">가로 가운데</button><button data-act="cy">세로 가운데</button>
     <button data-act="dup">복제</button><button data-act="flip">좌우 뒤집기</button><button data-act="del" class="danger">삭제</button>
     <button data-act="top">맨 앞으로</button><button data-act="up">앞으로</button><button data-act="down">뒤로</button>
-    <button data-act="gradClip" style="grid-column:1/-1">이 레이어 위에 그라데이션 클리핑 추가</button></div>
+    <button data-act="gradClip" style="grid-column:1/-1">이 레이어 위에 그라데이션 클리핑 추가</button>
+    <button data-act="mergeDown" style="grid-column:1/-1">아래 레이어와 합치기</button></div>
     <div class="row" style="margin-top:6px"><button data-act="gap">둘레에 틈 내기</button>
     <label class="row" style="font-size:13px">틈 <input type="number" id="gapPx" value="8" min="1" max="64" style="width:64px"> px</label>
     ${s.type === 'poly' ? '<button data-act="popPt">마지막 점 지우기</button>' : ''}
@@ -1108,14 +1142,16 @@ $('#props').addEventListener('click', e => {
   if (a === 'center') { const [x, y] = ctr(); shift(C - x, C - y); }
   if (a === 'cx') { const [x] = ctr(); shift(C - x, 0); }
   if (a === 'cy') { const [, y] = ctr(); shift(0, C - y); }
-  if (a === 'flip') { if (!BOX.has(s.type)) mapPts(s, ([x, y]) => [2 * C - x, y]); else { s.x = 2 * C - s.x; s.rot = -s.rot; if (s.type === 'arc') { const t = s.a0; s.a0 = -s.a1; s.a1 = -t; } } }
-  if (a === 'dup') { const c = clone(s); c.id = nextId++; c.name = s.name ? s.name + ' 복사' : ''; shapes.splice(i + 1, 0, c); sel = c.id; }
+  if (a === 'flip') { const [x0, , x1] = BOX.has(s.type) ? [s.x, 0, s.x] : bboxPts(s); flipAround(s, (x0 + x1) / 2); }
+  if (a === 'dup') { const c = clone(s); flat([c]).forEach(x => x.id = nextId++); c.name = s.name ? s.name + ' 복사' : ''; shapes.splice(i + 1, 0, c); sel = c.id; }
   if (a === 'del') { shapes.splice(i, 1); sel = null; }
   if (a === 'top') { shapes.splice(i, 1); shapes.push(s); }
   if (a === 'up' && i < shapes.length - 1) { shapes[i] = shapes[i + 1]; shapes[i + 1] = s; }
   if (a === 'down' && i > 0) { shapes[i] = shapes[i - 1]; shapes[i - 1] = s; }
   if (a === 'popPt' && s.pts.length > 2) { s.pts.pop(); if (s.ctrl) s.ctrl.length = Math.min(s.ctrl.length, segCount(s)); }
   if (a === 'straight') s.ctrl = null;
+  if (a === 'ungroup' && s.type === 'group') { ungroup(s); return; }
+  if (a === 'mergeDown') { if (i === 0) { toast('아래에 합칠 레이어가 없어요.'); return; } mergeLayers([shapes[i - 1], s]); return; }
   if (a === 'textFit' && s.type === 'text') refitText(s, true);
   if (a === 'outline' && s.type === 'text') { outlineText(s); return; }
   if (a === 'gap') {
@@ -1135,11 +1171,20 @@ $('#props').addEventListener('click', e => {
   commit(true);
 });
 const clone = s => JSON.parse(JSON.stringify(s));
+// 좌우 뒤집기: cx 세로선을 기준으로 거울처럼
+function flipAround(s, cx) {
+  if (s.type === 'group') { s.children.forEach(c => flipAround(c, cx)); return; }
+  if (!BOX.has(s.type)) { mapPts(s, ([x, y]) => [f2(2 * cx - x), y]); return; }
+  s.x = f2(2 * cx - s.x); s.rot = -s.rot;
+  if (s.type === 'arc') { const t = s.a0; s.a0 = -s.a1; s.a1 = -t; }
+  if (s.type === 'sym' || s.type === 'text') s.fx = !s.fx;
+}
 
 function alignSel(al) {
   const list = selShapes();
   if (al === 'del') { shapes = shapes.filter(v => !isSel(v.id)); sel = null; sels = []; commit(true); return; }
-  if (al === 'dup') { const ids = []; for (const v of list) { const c = clone(v); c.id = nextId++; c.name = v.name ? v.name + ' 복사' : ''; shapes.splice(shapes.indexOf(v) + 1, 0, c); ids.push(c.id); } sels = ids; sel = ids[ids.length - 1]; commit(true); return; }
+  if (al === 'merge') { mergeLayers(list); return; }
+  if (al === 'dup') { const ids = []; for (const v of list) { const c = clone(v); flat([c]).forEach(x => x.id = nextId++); c.name = v.name ? v.name + ' 복사' : ''; shapes.splice(shapes.indexOf(v) + 1, 0, c); ids.push(c.id); } sels = ids; sel = ids[ids.length - 1]; commit(true); return; }
   const useCanvas = $('#alignRef') && $('#alignRef').value === 'canvas';
   const [X0, Y0, X1, Y1] = useCanvas ? [0, 0, S, S] : unionBox(list);
   if (al === 'dx' || al === 'dy') {
@@ -1154,6 +1199,27 @@ function alignSel(al) {
     shiftShape(v, dx, dy);
   }
   commit(true);
+}
+
+// ---------- 레이어 합치기 ----------
+function mergeLayers(list) {
+  list = shapes.filter(v => list.includes(v));               // 쌓인 순서대로
+  if (list.length < 2) { toast('합치려면 레이어가 2개 이상 있어야 해요.'); return; }
+  const at = shapes.indexOf(list[list.length - 1]);
+  const g = base('group', {children: list.map(v => v), name: ''});
+  const keep = shapes.filter((v, i) => !list.includes(v) || i === at);
+  keep[keep.indexOf(list[list.length - 1])] = g;
+  // 그룹 안에서는 자기 자신의 클리핑만 의미 있게: 맨 아래 레이어의 클리핑은 그룹에 넘겨줌
+  if (list[0].clip) { g.clip = true; list[0].clip = false; }
+  shapes.length = 0; shapes.push(...keep);
+  sel = g.id; sels = [g.id]; commit(true); toast(`레이어 ${list.length}개를 합쳤어요. "합친 것 풀기"로 되돌릴 수 있어요.`);
+}
+function ungroup(g) {
+  const i = shapes.indexOf(g); if (i < 0) return;
+  const kids = g.children.map(c => { if (g.op < 100) c.op = Math.round(c.op * g.op / 100); return c; });
+  if (g.clip && kids[0]) kids[0].clip = true;
+  shapes.splice(i, 1, ...kids);
+  sels = kids.map(c => c.id); sel = sels[sels.length - 1]; commit(true); toast('합친 것을 풀었어요.');
 }
 
 // ---------- 좌표·붙이기 ----------
@@ -1214,13 +1280,13 @@ cv.addEventListener('pointermove', e => {
   if (drag.kind === 'multi') {
     const ox = snapV(drag.bx + x - drag.sx) - drag.bx, oy = snapV(drag.by + y - drag.sy) - drag.by;
     if (ox || oy) drag.moved = true;
-    for (const [v, st] of drag.starts) { const t = clone(st); shiftShape(t, ox, oy); Object.assign(v, {x: t.x, y: t.y, pts: t.pts, ctrl: t.ctrl, strokes: t.strokes, contours: t.contours}); }
+    for (const [v, st] of drag.starts) { const t = clone(st); shiftShape(t, ox, oy); Object.assign(v, {x: t.x, y: t.y, pts: t.pts, ctrl: t.ctrl, strokes: t.strokes, contours: t.contours, children: t.children}); }
     renderCanvas(); schedulePreview(); return;
   }
   const {s, start} = drag, dx = x - drag.sx, dy = y - drag.sy;
   if (Math.abs(dx) + Math.abs(dy) > 0) drag.moved = true;
   if (drag.kind === 'move') {
-    if (!BOX.has(start.type)) { const P0 = start.type === 'vec' ? [start.contours[0][0].x, start.contours[0][0].y] : start.type === 'path' ? start.strokes[0][0] : start.pts[0], ox = snapV(P0[0] + dx) - P0[0], oy = snapV(P0[1] + dy) - P0[1]; const t = clone(start); mapPts(t, ([a, b]) => [a + ox, b + oy]); s.pts = t.pts; s.ctrl = t.ctrl; s.strokes = t.strokes; s.contours = t.contours; }
+    if (!BOX.has(start.type)) { const P0 = start.type === 'group' ? unionBox(start.children) : start.type === 'vec' ? [start.contours[0][0].x, start.contours[0][0].y] : start.type === 'path' ? start.strokes[0][0] : start.pts[0], ox = snapV(P0[0] + dx) - P0[0], oy = snapV(P0[1] + dy) - P0[1]; const t = clone(start); shiftShape(t, ox, oy); Object.assign(s, {pts: t.pts, ctrl: t.ctrl, strokes: t.strokes, contours: t.contours, children: t.children}); }
     else { s.x = snapV(start.x + dx); s.y = snapV(start.y + dy); }
   } else if (drag.kind === 'br') {
     const a = -s.rot * Math.PI / 180, lx = (x - s.x) * Math.cos(a) - (y - s.y) * Math.sin(a), ly = (x - s.x) * Math.sin(a) + (y - s.y) * Math.cos(a);
@@ -1270,7 +1336,7 @@ function applyFrame() {
     lx = f0.w > 1 ? lx / f0.w * f.w : lx; ly = f0.h > 1 ? ly / f0.h * f.h : ly;
     const [wx, wy] = rot2(lx, ly, f.rot); return [f2(f.cx + wx), f2(f.cy + wy)];
   };
-  const t = clone(start); mapPts(t, mp); s.pts = t.pts; s.ctrl = t.ctrl; s.strokes = t.strokes; s.contours = t.contours;
+  const t = clone(start); mapPts(t, mp, {kx: f.w / f0.w, ky: f.h / f0.h, drot: f.rot - f0.rot}); Object.assign(s, {pts: t.pts, ctrl: t.ctrl, strokes: t.strokes, contours: t.contours, children: t.children});
 }
 function startTf() {
   const s = cur(); if (!s) { toast('먼저 도형을 골라 주세요.'); return; }
@@ -1450,7 +1516,7 @@ function applyColor(hex) {
   if (t === 'brush') { brushColor = hex; if (tool) tool.target = null; const bc = $('#bColor'); if (bc) bc.value = hex; toast('붓 색을 바꿨어요.'); return; }
   const list = sels.length > 1 ? selShapes() : (cur() ? [cur()] : []);
   if (!list.length) { toast('먼저 도형을 골라 주세요.'); return; }
-  for (const s of list) { s[t] = hex; if (t === 'fill') s.fillOn = true; if (t === 'stroke') s.strokeOn = true; }
+  for (const s of flat(list)) { if (s.type === 'group' || s.erase) continue; s[t] = hex; if (t === 'fill') s.fillOn = true; if (t === 'stroke') s.strokeOn = true; }
   commit(true);
 }
 $('#curColor').oninput = e => { $('#curHex').value = e.target.value; };
@@ -1466,7 +1532,7 @@ $('#swatches').addEventListener('click', e => {
 $('#palEdit').onclick = () => { palEditing = !palEditing; renderPalette(); };
 $('#palCollect').onclick = () => {
   const found = [];
-  for (const s of allShapes()) { if (s.erase) continue; for (const k of ['fill', 'stroke']) if (s[k + 'On']) { found.push(s[k]); if (s[k + 'Grad'] !== 'none') found.push(s[k + '2']); } }
+  for (const s of allShapes()) { if (s.erase || s.type === 'group') continue; for (const k of ['fill', 'stroke']) if (s[k + 'On']) { found.push(s[k]); if (s[k + 'Grad'] !== 'none') found.push(s[k + '2']); } }
   let added = 0; for (const c of found) if (!palette.includes(c) && palette.length < 64) { palette.push(c); added++; }
   savePalette(); renderPalette(); toast(added ? `${added}가지 색을 모았어요.` : '새로 모을 색이 없어요.');
 };
@@ -1503,7 +1569,7 @@ function loadDoc(d) {
   const m = sanitize(d); if (!m) return false;
   const maxId = nextId; let sm = null;
   if (Array.isArray(d.small)) { sm = sanitize({shapes: d.small}); }
-  nextId = Math.max(maxId, ...m.concat(sm || []).map(x => x.id + 1), 1);
+  nextId = Math.max(maxId, ...flat(m).concat(flat(sm)).map(x => x.id + 1), 1);
   variants = {main: m, small: sm && sm.length ? sm : null};
   curVar = d.cur === 'small' && variants.small ? 'small' : 'main';
   shapes = variants[curVar]; updVarUI();
@@ -1523,8 +1589,8 @@ $('#redo').onclick = () => step(1);
 
 const ptArr = (p) => Array.isArray(p) && isFinite(+p[0]) && isFinite(+p[1]) ? [clamp(+p[0], -1024, 1536), clamp(+p[1], -1024, 1536)] : null;
 // 불러온 파일은 믿지 않고 하나하나 검사
-function sanitize(d) {
-  if (!d || typeof d !== 'object' || !Array.isArray(d.shapes) || d.shapes.length > 500) return null;
+function sanitize(d, depth = 0) {
+  if (!d || typeof d !== 'object' || !Array.isArray(d.shapes) || d.shapes.length > 500 || depth > 6) return null;
   const out = [];
   for (const r of d.shapes) {
     if (!r || typeof r !== 'object' || !TYPES.includes(r.type)) continue;
@@ -1537,6 +1603,8 @@ function sanitize(d) {
     s.taper = ['both', 'start', 'end'].includes(r.taper) && TAPERABLE.has(s.type) ? r.taper : 'none';
     s.scope = ['one', 'keepBg', 'all'].includes(r.scope) ? r.scope : 'all';
     s.sym = SYMS[r.sym] ? r.sym : 'heart';
+    s.fx = r.fx === true;
+    if (s.type === 'group') { const ch = sanitize({shapes: r.children}, depth + 1); if (!ch || !ch.length) continue; s.children = ch; }
     if (s.type === 'text') {
       s.text = typeof r.text === 'string' ? r.text.slice(0, 200) : '';
       s.font = FONTS.some(f => f[1] === r.font) ? r.font : 'Noto Sans KR';
@@ -1576,8 +1644,10 @@ function sanitize(d) {
     s.id = Number.isInteger(r.id) && r.id > 0 && r.id < 1e9 ? r.id : 0;
     out.push(s);
   }
-  const seen = new Set(); let max = out.reduce((m, s) => Math.max(m, s.id), 0);
-  for (const s of out) { if (!s.id || seen.has(s.id)) s.id = ++max; seen.add(s.id); }
+  if (depth) return out;
+  // 안쪽(합친 레이어 속)까지 번호가 겹치지 않게
+  const all = flat(out), seen = new Set(); let max = all.reduce((m, s) => Math.max(m, s.id), 0);
+  for (const s of all) { if (!s.id || seen.has(s.id)) s.id = ++max; seen.add(s.id); }
   nextId = max + 1;
   return out;
 }
@@ -1751,6 +1821,7 @@ document.addEventListener('keydown', e => {
   }
   if (tool) { if (e.key === 'Enter' && tool.type === 'poly') finishTool(); if (e.key === 'Escape') setTool(null); return; }
   if (e.key === 'Escape') { closeFly(); sel = null; renderAll(); return; }
+  if (mod && k === 'g') { e.preventDefault(); const c0 = cur(); if (e.shiftKey) { if (c0 && c0.type === 'group') ungroup(c0); } else if (sels.length > 1) mergeLayers(selShapes()); else toast('합칠 레이어를 Shift+클릭으로 2개 이상 골라 주세요.'); return; }
   if (mod && k === 'a') { e.preventDefault(); sels = shapes.map(v => v.id); sel = sels[sels.length - 1] ?? null; renderAll(); return; }
   if (sels.length > 1) {
     if (mod && k === 'd') { e.preventDefault(); alignSel('dup'); return; }
@@ -1777,13 +1848,18 @@ const ro = new ResizeObserver(() => { renderGuides(); renderSel(); }); ro.observ
 const KEYS = [
   ['도구 바꾸기', [[['V'], '선택'], [['U'], '도형 메뉴 열기·닫기'], [['L'], '직선'], [['P'], '펜 (꺾은선)'], [['B'], '붓'], [['E'], '지우개'], [['I'], '스포이트'], [['X'], '글자 넣기'], [['T'], '자유 변형 (도형을 고른 상태에서)']]],
   ['화면', [[['휠'], '확대·축소 (마우스 위치 기준)'], [['+'], '확대'], [['-'], '축소'], [['0'], '화면에 맞추기'], [['Space', '+ 끌기'], '화면 옮기기 (휠 버튼으로 끌어도 돼요)']]],
-  ['도형을 고른 상태에서', [[['←', '↑', '→', '↓'], '1칸씩 이동'], [['Shift', '+ 방향키'], '10칸씩 이동'], [['Ctrl', 'D'], '복제'], [['Delete'], '삭제 (Backspace도 돼요)'], [['Esc'], '선택 풀기'], [['Shift', '+ 클릭'], '여러 개 고르기·빼기'], [['Ctrl', 'A'], '전부 고르기']]],
+  ['도형을 고른 상태에서', [[['←', '↑', '→', '↓'], '1칸씩 이동'], [['Shift', '+ 방향키'], '10칸씩 이동'], [['Ctrl', 'D'], '복제'], [['Delete'], '삭제 (Backspace도 돼요)'], [['Esc'], '선택 풀기'], [['Shift', '+ 클릭'], '여러 개 고르기·빼기'], [['Ctrl', 'A'], '전부 고르기'], [['Ctrl', 'G'], '고른 레이어 합치기'], [['Ctrl', 'Shift', 'G'], '합친 것 풀기']]],
   ['그리는 중', [[['Enter'], '펜 완성'], [['Esc'], '그리기 그만두기'], [['['], '붓·지우개 굵기 줄이기'], [[']'], '붓·지우개 굵기 키우기']]],
   ['자유 변형 중', [[['Enter'], '적용'], [['Esc'], '취소'], [['Shift', '+ 모서리'], '비율 유지'], [['Shift', '+ 회전'], '15°씩 돌리기']]],
   ['언제나', [[['Ctrl', 'Z'], '되돌리기'], [['Ctrl', 'Y'], '다시 하기 (Ctrl+Shift+Z도 돼요)'], [['?'], '이 단축키 표 열기']]],
 ];
 // 공지: 맨 위가 가장 최근. 새 공지를 맨 위에 넣고 id를 바꾸면, 처음 들어온 사람에게 한 번 자동으로 보여요.
 const NOTICES = [
+  {id: '2026-12-03d', date: '2026.12.03', title: '레이어 합치기가 생겼어요', lines: [
+    'Shift+클릭으로 레이어를 여러 개 고른 뒤 "고른 레이어 합치기"를 누르면 하나로 합쳐져요.',
+    '레이어 하나만 골랐을 때는 "아래 레이어와 합치기"로 바로 밑 레이어와 합쳐요.',
+    '합친 레이어도 "합친 것 풀기"로 언제든 원래대로 나눌 수 있어요.',
+    '좌우 뒤집기는 이제 그 도형 자리에서 바로 뒤집혀요.']},
   {id: '2026-12-03c', date: '2026.12.03', title: '글자를 윤곽선으로 바꿀 수 있어요', lines: [
     '글자를 고르고 "윤곽선으로 바꾸기"를 누르면, 글자가 점과 선으로 바뀌어요.',
     '처음 한 번은 글꼴 파일(.ttf 또는 .woff)을 올려야 해요. 받는 방법은 창에 안내돼요.',
